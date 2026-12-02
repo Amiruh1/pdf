@@ -77,6 +77,13 @@ h2{font-size:22px;font-weight:600;line-height:1.2;margin:0}
 .file{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;align-items:center;gap:10px;padding:8px 8px 8px 10px;background:var(--deep);border:1px solid var(--line);border-radius:12px}
 .file.dragging{opacity:.45}
 .file.target{border-color:var(--pink)}
+.file.bad{border-color:var(--pink)}
+.pagesel{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 0 2px}
+.pagesel label{font-size:14px;font-weight:600;color:var(--muted)}
+.pagesel input{flex:1 1 180px;min-height:40px;padding:6px 10px;font-size:16px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+.file.bad .pagesel input{border-color:var(--pink)}
+.pinfo{font-size:13px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.file.bad .pinfo{color:var(--pink);white-space:normal}
 .grip{cursor:grab;color:var(--muted);font-size:18px;line-height:1;user-select:none}
 .num{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:var(--sky);color:var(--bg);font-size:13px;font-weight:700}
 .fname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -120,13 +127,15 @@ h2{font-size:22px;font-weight:600;line-height:1.2;margin:0}
 .toast.err{background:var(--pink)}
 
 /* Zona oculta donde se maqueta el Word antes de pasarlo a PDF */
-#render-area{position:fixed;left:-10000px;top:0;width:794px}
-.doc-page{width:718px;background:#fff;color:#000;font:11pt/1.4 Calibri,Carlito,Arial,sans-serif;padding:0}
+#render-area{position:fixed;left:-10000px;top:0;width:760px}
+.doc-page{width:680px;background:#fff;color:#000;font:11pt/1.4 Calibri,Carlito,Arial,sans-serif;padding:0}
 .doc-page h1{font-size:20pt;font-weight:700;margin:0 0 10px;max-width:none;line-height:1.2}
 .doc-page h2{font-size:15pt;margin:14px 0 8px}
 .doc-page h3{font-size:13pt;margin:12px 0 6px}
 .doc-page p{margin:0 0 8px}
-.doc-page img{max-width:100%;height:auto}
+.doc-page img{max-width:100%;max-height:940px;width:auto;height:auto;object-fit:contain}
+.doc-page.sheet{padding-top:6px;box-sizing:border-box}
+.doc-page.sheet>:first-child{margin-top:0}
 .doc-page table{border-collapse:collapse;width:100%;margin:8px 0}
 .doc-page td,.doc-page th{border:1px solid #777;padding:4px 6px;vertical-align:top}
 .doc-page ul,.doc-page ol{margin:0 0 8px;padding-left:24px}
