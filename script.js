@@ -9,9 +9,9 @@
   const TOOLS = {
     merge: {
       title: 'Unir PDF',
-      desc: 'Junta varios PDF en un solo archivo. El primero de la lista será el inicio del documento.',
+      desc: 'Junta varios PDF en uno solo. El primero de la lista será el inicio. En cada archivo puedes elegir qué páginas usar; con uno solo, sirve para extraer páginas.',
       accept: '.pdf,application/pdf', exts: ['pdf'], label: '.pdf',
-      button: 'Unir PDF', min: 2
+      button: 'Unir PDF', min: 1
     },
     word2pdf: {
       title: 'Word a PDF',
@@ -146,7 +146,9 @@
         continue;
       }
       if (arr.length >= MAX_FILES) { overLimit++; continue; }
-      arr.push({ id: ++uid, file });
+      const item = { id: ++uid, file, range: '' };
+      arr.push(item);
+      if (state.tool === 'merge' && window.PDFLib) countPages(item);
       added++;
     }
 
@@ -194,7 +196,6 @@
     arr.forEach((item, i) => {
       const li = document.createElement('li');
       li.className = 'file';
-      li.draggable = !state.busy;
 
       const grip = document.createElement('span');
       grip.className = 'grip';
@@ -224,13 +225,45 @@
 
       li.append(grip, num, name, size, btns);
 
+      // Solo se arrastra desde el asa, para no interferir con el campo de páginas
+      grip.addEventListener('pointerdown', () => { if (!state.busy) li.draggable = true; });
+      grip.addEventListener('pointerup', () => { li.draggable = false; });
+
+      if (state.tool === 'merge') {
+        const sel = document.createElement('div');
+        sel.className = 'pagesel';
+        const lab = document.createElement('label');
+        lab.htmlFor = 'pg-' + item.id;
+        lab.textContent = 'Páginas';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.id = 'pg-' + item.id;
+        inp.inputMode = 'numeric';
+        inp.autocomplete = 'off';
+        inp.spellcheck = false;
+        inp.placeholder = 'Todas · ej.: 1-3, 5, 8-';
+        inp.value = item.range;
+        inp.disabled = state.busy;
+        const info = document.createElement('span');
+        info.className = 'pinfo';
+        item.refresh = () => {
+          const st = rangeStatus(item);
+          info.textContent = st.error || st.text;
+          li.classList.toggle('bad', !!st.error);
+        };
+        inp.addEventListener('input', () => { item.range = inp.value; item.refresh(); updateRunButton(); });
+        sel.append(lab, inp, info);
+        li.appendChild(sel);
+        item.refresh();
+      }
+
       li.addEventListener('dragstart', (e) => {
         dragIndex = i;
         li.classList.add('dragging');
         e.dataTransfer.effectAllowed = 'move';
         try { e.dataTransfer.setData('text/plain', String(i)); } catch (_) {}
       });
-      li.addEventListener('dragend', () => { dragIndex = null; li.classList.remove('dragging'); });
+      li.addEventListener('dragend', () => { dragIndex = null; li.draggable = false; li.classList.remove('dragging'); });
       li.addEventListener('dragover', (e) => {
         if (dragIndex === null) return;
         e.preventDefault();
@@ -249,16 +282,82 @@
     });
 
     el.empty.hidden = n > 0;
-    el.hint.hidden = n < 2;
+    el.hint.hidden = n < 2 && state.tool !== 'merge';
+    el.hint.textContent = state.tool === 'merge'
+      ? 'Ordena los archivos con el asa o las flechas. En “Páginas” escribe cuáles usar (vacío = todas).'
+      : 'Arrastra las filas o usa las flechas para cambiar el orden.';
     el.count.textContent = `${n}/${MAX_FILES}`;
     el.count.classList.toggle('full', n >= MAX_FILES);
     el.clear.disabled = n === 0 || state.busy;
     el.run.textContent = cfg.button;
-    el.run.disabled = state.busy || n < cfg.min;
-    el.run.title = n < cfg.min && cfg.min > 1 ? `Agrega al menos ${cfg.min} PDF para unirlos` : '';
+    updateRunButton();
+  }
+
+  function updateRunButton() {
+    const cfg = TOOLS[state.tool];
+    const n = state.files[state.tool].length;
+    const invalid = state.tool === 'merge' && mergeHasErrors();
+    el.run.disabled = state.busy || n < cfg.min || invalid;
+    el.run.title = invalid ? 'Revisa las páginas marcadas en rojo' : '';
   }
 
   /* ===================== Unir PDF ===================== */
+  // Convierte "1-3, 5, 8-" en índices de página (base 0). Vacío = todas.
+  function parseRange(text, total) {
+    const s = (text || '').trim();
+    if (!s) return { pages: Array.from({ length: total }, (_, i) => i) };
+    const pages = [];
+    const outOf = `El PDF tiene ${total} página${total === 1 ? '' : 's'}`;
+    for (const raw of s.split(/[,;]+/)) {
+      const part = raw.trim();
+      if (!part) continue;
+      const m = /^(\d*)\s*[-–]\s*(\d*)$/.exec(part);
+      if (m) {
+        if (!m[1] && !m[2]) return { error: 'Rango incompleto' };
+        const a = m[1] ? +m[1] : 1;
+        const b = m[2] ? +m[2] : total;
+        if (a < 1 || b < 1 || a > total || b > total) return { error: outOf };
+        const step = a <= b ? 1 : -1;
+        for (let i = a; i !== b + step; i += step) pages.push(i - 1);
+      } else if (/^\d+$/.test(part)) {
+        const n = +part;
+        if (n < 1 || n > total) return { error: outOf };
+        pages.push(n - 1);
+      } else {
+        return { error: `No se entiende "${part}"` };
+      }
+    }
+    if (!pages.length) return { error: 'No elegiste ninguna página' };
+    return { pages };
+  }
+
+  // Estado del selector de páginas de un archivo
+  function rangeStatus(item) {
+    if (item.loadError) return { error: item.loadError };
+    if (item.pageCount == null) return { pending: true, text: 'Leyendo páginas…' };
+    const r = parseRange(item.range, item.pageCount);
+    if (r.error) return { error: r.error };
+    const n = r.pages.length;
+    return { text: item.range && item.range.trim()
+      ? `${n} de ${item.pageCount} pág.`
+      : `Todas (${item.pageCount} pág.)` };
+  }
+
+  function mergeHasErrors() {
+    return state.files.merge.some((it) => rangeStatus(it).error);
+  }
+
+  async function countPages(item) {
+    try {
+      const doc = await window.PDFLib.PDFDocument.load(await item.file.arrayBuffer(), { updateMetadata: false });
+      item.pageCount = doc.getPageCount();
+    } catch (e) {
+      item.loadError = /encrypt/i.test(String(e && e.message)) ? 'Protegido con contraseña' : 'No se pudo leer el PDF';
+    }
+    if (item.refresh) item.refresh();
+    updateRunButton();
+  }
+
   async function mergePdfs(items) {
     const { PDFDocument } = window.PDFLib;
     const out = await PDFDocument.create();
@@ -275,7 +374,9 @@
           ? `"${f.name}" está protegido con contraseña.`
           : `No se pudo leer "${f.name}". Puede estar dañado.`);
       }
-      const pages = await out.copyPages(src, src.getPageIndices());
+      const sel = parseRange(items[i].range, src.getPageCount());
+      if (sel.error) throw new Error(`"${f.name}": ${sel.error}.`);
+      const pages = await out.copyPages(src, sel.pages);
       pages.forEach((p) => out.addPage(p));
     }
 
@@ -286,7 +387,134 @@
   }
 
   /* ===================== Word a PDF ===================== */
-  async function docxToPdf(file) {
+  /*
+    Los navegadores no dibujan un canvas de más de ~32 000 px de alto, así que
+    un documento largo no puede convertirse de una sola vez (sale en blanco).
+    Por eso el contenido se reparte en hojas A4 y cada hoja se convierte por
+    separado; al final se unen todas con pdf-lib.
+  */
+  const SHEET_W = 680;           // ancho útil de A4 con márgenes de 15 mm, en px
+  const SHEET_H = 1008;          // alto útil de esa misma hoja, en px
+  const SHEET_PAD = 6;           // pequeño colchón superior en cada hoja
+  const BUDGET = SHEET_H - SHEET_PAD - 24; // espacio que se llena con contenido
+
+  function outerHeight(node) {
+    const cs = getComputedStyle(node);
+    return node.getBoundingClientRect().height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+  }
+
+  // Reparte elementos medidos en grupos: el primero cabe en "first", los demás en "full"
+  function groupItems(items, base, first, full) {
+    const groups = [];
+    let cur = [], sum = base, room = first;
+    for (const it of items) {
+      if (cur.length && sum + it.h > room) {
+        groups.push({ items: cur, h: sum });
+        cur = []; sum = base; room = full;
+      } else if (!cur.length && !groups.length && base + it.h > room) {
+        groups.push({ items: [], h: 0 }); // no cabe ni una fila en lo que queda de la hoja
+        room = full;
+      }
+      cur.push(it);
+      sum += it.h;
+    }
+    if (cur.length) groups.push({ items: cur, h: sum });
+    return groups.filter((g) => g.items.length);
+  }
+
+  // Tabla que se puede partir por filas, repitiendo el encabezado y los anchos de columna
+  function tableSplitter(table) {
+    const head = table.tHead;
+    const headH = head ? head.getBoundingClientRect().height : 0;
+    const tableW = table.getBoundingClientRect().width;
+    const firstRow = table.rows[0];
+    const colW = firstRow && ![...firstRow.cells].some((c) => c.colSpan > 1)
+      ? [...firstRow.cells].map((c) => c.getBoundingClientRect().width) : [];
+    const rows = [...table.rows]
+      .filter((r) => !head || r.parentNode !== head)
+      .map((r) => ({ node: r, h: r.getBoundingClientRect().height }));
+    if (rows.length < 2) return null;
+    const extra = outerHeight(table) - table.getBoundingClientRect().height + 2;
+
+    return (first, full) => groupItems(rows, headH + extra, first, full).map((g) => {
+      const t = table.cloneNode(false);
+      t.style.width = tableW + 'px';
+      if (colW.length) {
+        t.style.tableLayout = 'fixed';
+        const cg = document.createElement('colgroup');
+        colW.forEach((w) => { const c = document.createElement('col'); c.style.width = w + 'px'; cg.appendChild(c); });
+        t.appendChild(cg);
+      }
+      if (head) t.appendChild(head.cloneNode(true));
+      const body = document.createElement('tbody');
+      g.items.forEach((it) => body.appendChild(it.node));
+      t.appendChild(body);
+      return { node: t, h: g.h };
+    });
+  }
+
+  // Lista que se puede partir por elementos, manteniendo la numeración
+  function listSplitter(list) {
+    const items = [...list.children].map((li) => ({ node: li, h: outerHeight(li) }));
+    if (items.length < 2) return null;
+    const extra = Math.max(0, outerHeight(list) - items.reduce((s, it) => s + it.h, 0));
+    const start = list.tagName === 'OL' ? (parseInt(list.getAttribute('start'), 10) || 1) : 0;
+    return (first, full) => {
+      let offset = 0;
+      return groupItems(items, extra, first, full).map((g) => {
+        const l = list.cloneNode(false);
+        if (start) l.setAttribute('start', String(start + offset));
+        offset += g.items.length;
+        g.items.forEach((it) => l.appendChild(it.node));
+        return { node: l, h: g.h };
+      });
+    };
+  }
+
+  // Mide cada bloque y lo coloca en hojas, partiendo tablas y listas cuando hace falta
+  function paginate(page) {
+    const blocks = [];
+    for (const node of [...page.childNodes]) {
+      let n = node;
+      if (n.nodeType === 3) {
+        if (!n.textContent.trim()) continue;
+        const p = document.createElement('p');
+        page.insertBefore(p, n);
+        p.appendChild(n);
+        n = p;
+      }
+      if (n.nodeType !== 1) continue;
+      const tag = n.tagName;
+      const splitter = tag === 'TABLE' ? tableSplitter(n) : (tag === 'UL' || tag === 'OL') ? listSplitter(n) : null;
+      blocks.push({ node: n, h: outerHeight(n), splitter });
+    }
+
+    const sheets = [];
+    let cur = [], used = 0;
+    const flush = () => { if (cur.length) sheets.push({ nodes: cur, pages: 1 }); cur = []; used = 0; };
+
+    for (const b of blocks) {
+      const room = BUDGET - used;
+      if (b.h <= room) { cur.push(b.node); used += b.h; continue; }
+
+      if (b.splitter && (b.h > BUDGET || room > BUDGET * 0.4)) {
+        for (const piece of b.splitter(room, BUDGET)) {
+          if (used + piece.h > BUDGET) flush();
+          cur.push(piece.node);
+          used += piece.h;
+        }
+        continue;
+      }
+
+      flush();
+      if (b.h <= BUDGET) { cur.push(b.node); used = b.h; }
+      else sheets.push({ nodes: [b.node], pages: Math.ceil((b.h + SHEET_PAD) / SHEET_H) });
+    }
+    flush();
+    return sheets;
+  }
+
+  async function docxToPdf(file, onSheet) {
     const arrayBuffer = await file.arrayBuffer();
     const result = await window.mammoth.convertToHtml(
       { arrayBuffer },
@@ -301,31 +529,58 @@
     page.innerHTML = result.value || '<p></p>';
     el.renderArea.appendChild(page);
 
-    // Espera a que carguen las imágenes incrustadas
-    await Promise.all([...page.querySelectorAll('img')].map((img) =>
-      img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
-
+    let sheets;
     try {
-      return await window.html2pdf().set({
-        margin: [15, 15, 15, 15],
-        image: { type: 'jpeg', quality: 0.95 },
-        html2canvas: { scale: 2, backgroundColor: '#ffffff', logging: false },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        pagebreak: { mode: ['css', 'legacy'], avoid: ['img', 'tr', 'h1', 'h2', 'h3'] }
-      }).from(page).outputPdf('blob');
+      // Espera a que carguen las imágenes incrustadas antes de medir
+      await Promise.all([...page.querySelectorAll('img')].map((img) =>
+        img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
+      sheets = paginate(page);
     } finally {
       page.remove();
     }
+
+    const { PDFDocument } = window.PDFLib;
+    const out = await PDFDocument.create();
+    const opts = {
+      margin: [15, 15, 15, 15],
+      image: { type: 'jpeg', quality: 0.92 },
+      html2canvas: { scale: 2, backgroundColor: '#ffffff', logging: false },
+      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+      pagebreak: { mode: [] }
+    };
+
+    for (let s = 0; s < sheets.length; s++) {
+      onSheet(s + 1, sheets.length);
+      const sheet = document.createElement('div');
+      sheet.className = 'doc-page sheet';
+      sheet.style.minHeight = (sheets[s].pages * SHEET_H) + 'px';
+      sheets[s].nodes.forEach((n) => sheet.appendChild(n));
+      el.renderArea.appendChild(sheet);
+      try {
+        const bytes = await window.html2pdf().set(opts).from(sheet).outputPdf('arraybuffer');
+        const part = await PDFDocument.load(bytes);
+        const copied = await out.copyPages(part, part.getPageIndices());
+        copied.forEach((p) => out.addPage(p));
+      } finally {
+        sheet.remove();
+      }
+      await nextFrame();
+    }
+
+    return new Blob([await out.save()], { type: 'application/pdf' });
   }
 
   async function wordToPdfAll(items) {
     const out = [];
     for (let i = 0; i < items.length; i++) {
       const f = items[i].file;
-      setProgress(i / items.length, `Convirtiendo ${i + 1} de ${items.length}: ${f.name}`);
+      setProgress(i / items.length, `Archivo ${i + 1} de ${items.length}: ${f.name} (preparando…)`);
       await nextFrame();
       try {
-        const blob = await docxToPdf(f);
+        const blob = await docxToPdf(f, (s, total) => {
+          setProgress((i + s / total) / items.length,
+            `Archivo ${i + 1} de ${items.length}: ${f.name} (página ${s} de ${total})`);
+        });
         out.push({ name: cleanName(baseName(f.name)) + '.pdf', blob });
       } catch (e) {
         out.push({ name: f.name, error: 'No se pudo convertir (¿archivo dañado o no es .docx?).' });
@@ -579,7 +834,7 @@
   /* ===================== Ejecutar ===================== */
   function librariesReady(tool) {
     if (tool === 'merge') return !!window.PDFLib;
-    if (tool === 'word2pdf') return !!(window.mammoth && window.html2pdf);
+    if (tool === 'word2pdf') return !!(window.mammoth && window.html2pdf && window.PDFLib);
     if (tool === 'pdf2ppt') return !!window.PptxGenJS;
     return !!window.docx;
   }
