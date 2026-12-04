@@ -60,6 +60,14 @@
             <span><b>Conservar diseño</b> Cada página se inserta como imagen. Ideal para escaneos o diseños complejos.</span></label>
         </fieldset>
 
+        <fieldset class="options" id="opt-word2pdf" hidden>
+          <legend>Calidad del PDF</legend>
+          <label class="radio"><input type="radio" name="wq" value="high" checked>
+            <span><b>Alta</b> Texto más nítido. El archivo pesa más.</span></label>
+          <label class="radio"><input type="radio" name="wq" value="normal">
+            <span><b>Normal</b> Archivo más liviano, ideal para enviar por correo.</span></label>
+        </fieldset>
+
         <fieldset class="options" id="opt-pdf2ppt" hidden>
           <legend>Opciones de la presentación</legend>
           <label class="radio"><input type="checkbox" id="ppt-notes" checked>
@@ -99,9 +107,35 @@
 
   <footer class="band foot">
     <div class="wrap">
-      <p>Word a PDF acepta archivos <b>.docx</b>; el formato antiguo .doc debe guardarse antes como .docx desde Word. PDF a PPT crea una diapositiva por página, con la página como imagen. Los PDF protegidos con contraseña no se pueden procesar.</p>
+      <p>Word a PDF acepta archivos <b>.docx</b>; el formato antiguo .doc debe guardarse antes como .docx desde Word. Word a PDF guarda cada página como imagen fiel al original (el texto no se puede seleccionar). PDF a PPT crea una diapositiva por página, con la página como imagen. Los PDF protegidos con contraseña no se pueden procesar.</p>
     </div>
   </footer>
+
+  <div class="modal" id="picker-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pm-title">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div class="pm-title-wrap">
+          <h2 id="pm-title">Elegir páginas</h2>
+          <p id="pm-file" class="pm-file"></p>
+        </div>
+        <button type="button" class="icon pm-x" id="pm-close" aria-label="Cerrar sin guardar" title="Cerrar sin guardar">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="pm-bar">
+        <p class="hint">Haz clic en las páginas que quieres unir. Con <b>Shift</b> marcas o desmarcas un rango.</p>
+        <div class="pm-tools">
+          <button type="button" class="ghost" id="pm-all">Todas</button>
+          <button type="button" class="ghost" id="pm-none">Ninguna</button>
+        </div>
+      </div>
+      <div class="thumbs" id="pm-grid"></div>
+      <div class="modal-foot">
+        <span id="pm-count" class="pm-count"></span>
+        <button type="button" class="primary" id="pm-done">Listo</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <div id="render-area" aria-hidden="true"></div>
