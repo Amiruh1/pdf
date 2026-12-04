@@ -726,6 +726,26 @@
       img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
   }
 
+  // html2canvas dibuja el subrayado punteado como línea continua: se rehacen los
+  // puntos guía de las tabulaciones (índices) como un borde punteado del mismo ancho
+  function fixTabLeaders(root) {
+    const spans = [...root.querySelectorAll('span')].filter((n) =>
+      n.style.textDecorationStyle === 'dotted' || /dotted/.test(n.style.textDecoration));
+    const sizes = spans.map((n) => n.getBoundingClientRect().width);
+    spans.forEach((n, i) => {
+      const w = sizes[i];
+      if (!(w > 2)) return;
+      n.textContent = '';
+      n.style.textDecoration = 'none';
+      n.style.wordSpacing = '0';
+      n.style.display = 'inline-block';
+      n.style.width = w + 'px';
+      n.style.height = '0';
+      n.style.borderBottom = '1.5px dotted currentColor';
+      n.style.verticalAlign = 'baseline';
+    });
+  }
+
   const canvasToJpeg = (canvas, quality) => new Promise((resolve, reject) =>
     canvas.toBlob((b) => b ? b.arrayBuffer().then(resolve, reject) : reject(new Error('canvas vacío')), 'image/jpeg', quality));
 
@@ -759,6 +779,10 @@
       });
       await waitImages(body);
       if (document.fonts && document.fonts.ready) await document.fonts.ready;
+      // docx-preview ubica las tabulaciones (los puntos del índice) medio segundo después de dibujar
+      onStep('Ajustando tabulaciones e índices…', 0);
+      await new Promise((r) => setTimeout(r, 900));
+      fixTabLeaders(body);
 
       const wrapper = body.querySelector('.docx-wrapper') || body;
       const sections = [...wrapper.children].filter((n) => n.tagName === 'SECTION');
@@ -767,7 +791,10 @@
       // 1) Medir cada página, sus enlaces y los marcadores (destinos del índice)
       const info = sections.map((sec, i) => {
         const r = sec.getBoundingClientRect();
-        const pageH = parseFloat(sec.style.minHeight) || parseFloat(sec.style.height) || r.width * 297 / 210;
+        // El alto viene en pt (p. ej. "842pt"); se convierte a px con la proporción ancho/alto de la hoja
+        const cssW = parseFloat(sec.style.width);
+        const cssH = parseFloat(sec.style.minHeight) || parseFloat(sec.style.height);
+        const pageH = cssW && cssH ? r.width * cssH / cssW : r.width * 297 / 210;
         const links = [];
         sec.querySelectorAll('a[href]').forEach((a) => {
           const href = a.getAttribute('href') || '';
@@ -776,7 +803,11 @@
             links.push({ href, x: cr.left - r.left, y: cr.top - r.top, w: cr.width, h: cr.height });
           }
         });
-        return { sec, w: r.width, h: Math.max(r.height, sec.scrollHeight), pageH, links, index: i };
+        const h = Math.max(r.height, sec.scrollHeight);
+        const over = h / pageH;
+        const fit = over > 1.004 && over <= 1.15 ? 1 / over : 1;
+        const slices = fit < 1 ? 1 : Math.max(1, Math.ceil((h - 2) / pageH));
+        return { sec, w: r.width, h, pageH, links, index: i, fit, dx: (r.width - r.width * fit) / 2, slices };
       });
       const marks = new Map();
       info.forEach((p) => {
@@ -810,13 +841,23 @@
           p.sec.remove();
         }
 
-        // Si el contenido es más alto que la hoja, se reparte en varias hojas
-        const slices = Math.max(1, Math.ceil((p.h - 2) / p.pageH));
+        // Si el contenido se pasa un poco de la hoja, se achica para que entre en una sola;
+        // si se pasa mucho, se reparte en varias hojas
+        const slices = p.slices;
         const sliceH = Math.round(p.pageH * scale);
         firstPdfPage[p.index] = out.getPageCount();
         for (let k = 0; k < slices; k++) {
           let src = canvas;
-          if (slices > 1) {
+          if (p.fit < 1) {
+            src = document.createElement('canvas');
+            src.width = canvas.width;
+            src.height = sliceH;
+            const ctx = src.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, src.width, src.height);
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(canvas, p.dx * scale, 0, canvas.width * p.fit, canvas.height * p.fit);
+          } else if (slices > 1) {
             src = document.createElement('canvas');
             src.width = canvas.width;
             src.height = sliceH;
@@ -838,7 +879,8 @@
       // 3) Enlaces: los del índice saltan a su página dentro del PDF; los web abren el navegador
       const pdfPageFor = (sec, y) => {
         const p = info[sec];
-        const k = Math.min(Math.floor(y / p.pageH), Math.max(0, Math.ceil((p.h - 2) / p.pageH) - 1));
+        if (p.fit < 1) return { idx: firstPdfPage[sec], y: y * p.fit, pageH: p.pageH };
+        const k = Math.min(Math.floor(y / p.pageH), p.slices - 1);
         return { idx: firstPdfPage[sec] + k, y: y - k * p.pageH, pageH: p.pageH };
       };
       for (const p of info) {
@@ -857,8 +899,9 @@
           } else continue;
           const at = pdfPageFor(p.index, l.y);
           const page = pdfPages[at.idx].page;
-          const x1 = l.x * PX_TO_PT, x2 = (l.x + l.w) * PX_TO_PT;
-          const y2 = (at.pageH - at.y) * PX_TO_PT, y1 = (at.pageH - at.y - l.h) * PX_TO_PT;
+          const lx = p.dx + l.x * p.fit, lw = l.w * p.fit, lh = l.h * p.fit;
+          const x1 = lx * PX_TO_PT, x2 = (lx + lw) * PX_TO_PT;
+          const y2 = (at.pageH - at.y) * PX_TO_PT, y1 = (at.pageH - at.y - lh) * PX_TO_PT;
           addLinkAnnot(out, page, [x1, y1, x2, y2], target);
         }
       }
