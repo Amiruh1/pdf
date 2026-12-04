@@ -15,7 +15,7 @@
     },
     word2pdf: {
       title: 'Word a PDF',
-      desc: 'Convierte documentos .docx a PDF conservando títulos, listas, tablas e imágenes. Los diseños muy complejos pueden variar.',
+      desc: 'Convierte documentos .docx a PDF respetando el formato del Word: tamaño de letra, márgenes, encabezados, pies de página, imágenes y saltos de página. Los enlaces del índice funcionan dentro del PDF.',
       accept: '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document', exts: ['docx'], label: '.docx',
       button: 'Convertir a PDF', min: 1
     },
@@ -51,7 +51,9 @@
     list: $('list'), empty: $('empty'), hint: $('hint'), count: $('count'), clear: $('clear'),
     run: $('run'), progress: $('progress'), bar: $('bar'), status: $('status'),
     resultsBand: $('results-band'), results: $('results'), zip: $('zip'),
-    toast: $('toast'), renderArea: $('render-area')
+    toast: $('toast'), renderArea: $('render-area'), optWord2pdf: $('opt-word2pdf'),
+    pm: $('picker-modal'), pmFile: $('pm-file'), pmGrid: $('pm-grid'), pmCount: $('pm-count'),
+    pmDone: $('pm-done'), pmAll: $('pm-all'), pmNone: $('pm-none'), pmClose: $('pm-close')
   };
 
   /* ===================== Utilidades ===================== */
@@ -126,6 +128,7 @@
     el.optMerge.hidden = tool !== 'merge';
     el.optPdf2word.hidden = tool !== 'pdf2word';
     el.optPdf2ppt.hidden = tool !== 'pdf2ppt';
+    el.optWord2pdf.hidden = tool !== 'word2pdf';
     el.progress.hidden = true;
     el.resultsBand.hidden = true;
     state.results = [];
@@ -146,7 +149,7 @@
         continue;
       }
       if (arr.length >= MAX_FILES) { overLimit++; continue; }
-      const item = { id: ++uid, file, range: '' };
+      const item = { id: ++uid, file, selected: null };
       arr.push(item);
       if (state.tool === 'merge' && window.PDFLib) countPages(item);
       added++;
@@ -232,27 +235,21 @@
       if (state.tool === 'merge') {
         const sel = document.createElement('div');
         sel.className = 'pagesel';
-        const lab = document.createElement('label');
-        lab.htmlFor = 'pg-' + item.id;
-        lab.textContent = 'Páginas';
-        const inp = document.createElement('input');
-        inp.type = 'text';
-        inp.id = 'pg-' + item.id;
-        inp.inputMode = 'numeric';
-        inp.autocomplete = 'off';
-        inp.spellcheck = false;
-        inp.placeholder = 'Todas · ej.: 1-3, 5, 8-';
-        inp.value = item.range;
-        inp.disabled = state.busy;
         const info = document.createElement('span');
         info.className = 'pinfo';
+        const pick = document.createElement('button');
+        pick.type = 'button';
+        pick.className = 'pick';
+        pick.textContent = 'Elegir páginas';
+        pick.disabled = state.busy;
+        pick.addEventListener('click', () => openPicker(item));
         item.refresh = () => {
           const st = rangeStatus(item);
           info.textContent = st.error || st.text;
           li.classList.toggle('bad', !!st.error);
+          pick.disabled = state.busy || !!item.loadError;
         };
-        inp.addEventListener('input', () => { item.range = inp.value; item.refresh(); updateRunButton(); });
-        sel.append(lab, inp, info);
+        sel.append(info, pick);
         li.appendChild(sel);
         item.refresh();
       }
@@ -284,7 +281,7 @@
     el.empty.hidden = n > 0;
     el.hint.hidden = n < 2 && state.tool !== 'merge';
     el.hint.textContent = state.tool === 'merge'
-      ? 'Ordena los archivos con el asa o las flechas. En “Páginas” escribe cuáles usar (vacío = todas).'
+      ? 'Ordena los archivos con el asa o las flechas. Con “Elegir páginas” marcas en la vista previa cuáles unir.'
       : 'Arrastra las filas o usa las flechas para cambiar el orden.';
     el.count.textContent = `${n}/${MAX_FILES}`;
     el.count.classList.toggle('full', n >= MAX_FILES);
@@ -302,45 +299,27 @@
   }
 
   /* ===================== Unir PDF ===================== */
-  // Convierte "1-3, 5, 8-" en índices de página (base 0). Vacío = todas.
-  function parseRange(text, total) {
-    const s = (text || '').trim();
-    if (!s) return { pages: Array.from({ length: total }, (_, i) => i) };
-    const pages = [];
-    const outOf = `El PDF tiene ${total} página${total === 1 ? '' : 's'}`;
-    for (const raw of s.split(/[,;]+/)) {
-      const part = raw.trim();
-      if (!part) continue;
-      const m = /^(\d*)\s*[-–]\s*(\d*)$/.exec(part);
-      if (m) {
-        if (!m[1] && !m[2]) return { error: 'Rango incompleto' };
-        const a = m[1] ? +m[1] : 1;
-        const b = m[2] ? +m[2] : total;
-        if (a < 1 || b < 1 || a > total || b > total) return { error: outOf };
-        const step = a <= b ? 1 : -1;
-        for (let i = a; i !== b + step; i += step) pages.push(i - 1);
-      } else if (/^\d+$/.test(part)) {
-        const n = +part;
-        if (n < 1 || n > total) return { error: outOf };
-        pages.push(n - 1);
-      } else {
-        return { error: `No se entiende "${part}"` };
-      }
+  // Resume una lista de páginas (base 0) como "1-3, 5, 8-10"
+  function compactPages(list) {
+    const parts = [];
+    for (let i = 0; i < list.length; i++) {
+      let j = i;
+      while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+      parts.push(j > i ? `${list[i] + 1}-${list[j] + 1}` : String(list[i] + 1));
+      i = j;
     }
-    if (!pages.length) return { error: 'No elegiste ninguna página' };
-    return { pages };
+    return parts.join(', ');
   }
 
-  // Estado del selector de páginas de un archivo
+  // Estado de la selección de páginas de un archivo
   function rangeStatus(item) {
     if (item.loadError) return { error: item.loadError };
     if (item.pageCount == null) return { pending: true, text: 'Leyendo páginas…' };
-    const r = parseRange(item.range, item.pageCount);
-    if (r.error) return { error: r.error };
-    const n = r.pages.length;
-    return { text: item.range && item.range.trim()
-      ? `${n} de ${item.pageCount} pág.`
-      : `Todas (${item.pageCount} pág.)` };
+    if (!item.selected) return { text: `Todas las páginas (${item.pageCount})` };
+    if (!item.selected.length) return { error: 'No elegiste ninguna página' };
+    const summary = compactPages(item.selected);
+    const short = summary.length > 28 ? summary.slice(0, 26) + '…' : summary;
+    return { text: `${item.selected.length} de ${item.pageCount} pág. · ${short}` };
   }
 
   function mergeHasErrors() {
@@ -355,6 +334,140 @@
       item.loadError = /encrypt/i.test(String(e && e.message)) ? 'Protegido con contraseña' : 'No se pudo leer el PDF';
     }
     if (item.refresh) item.refresh();
+    updateRunButton();
+  }
+
+  /* ----- Ventana de previsualización para elegir páginas ----- */
+  const picker = { item: null, task: null, doc: null, sel: null, last: null, obs: null, queue: Promise.resolve(), total: 0 };
+
+  async function openPicker(item) {
+    if (state.busy) return;
+    closePicker(false);
+    picker.item = item;
+    picker.last = null;
+    el.pmFile.textContent = item.file.name;
+    el.pmGrid.replaceChildren();
+    el.pmCount.textContent = 'Cargando vista previa…';
+    el.pmDone.disabled = true;
+    el.pm.hidden = false;
+    document.body.classList.add('noscroll');
+    el.pmDone.focus();
+
+    let lib;
+    try {
+      lib = await loadPdfjs();
+      const task = lib.getDocument({ data: new Uint8Array(await item.file.arrayBuffer()) });
+      picker.task = task;
+      const doc = await task.promise;
+      if (picker.item !== item) { task.destroy(); return; }
+      picker.doc = doc;
+    } catch (e) {
+      if (picker.item === item) el.pmCount.textContent = 'No se pudo abrir la vista previa de este PDF.';
+      return;
+    }
+
+    const n = picker.doc.numPages;
+    picker.total = n;
+    item.pageCount = n;
+    picker.sel = new Set(item.selected || Array.from({ length: n }, (_, i) => i));
+
+    const firstVp = (await picker.doc.getPage(1)).getViewport({ scale: 1 });
+    const ratio = firstVp.height / firstVp.width;
+
+    picker.obs = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        picker.obs.unobserve(en.target);
+        const tile = en.target;
+        picker.queue = picker.queue.then(() => drawThumb(tile)).catch(() => {});
+      }
+    }, { root: el.pmGrid, rootMargin: '400px 0px' });
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < n; i++) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'thumb';
+      b.dataset.i = String(i);
+      b.setAttribute('aria-label', `Página ${i + 1}`);
+      const box = document.createElement('span');
+      box.className = 'tbox';
+      box.style.aspectRatio = `1 / ${ratio.toFixed(4)}`;
+      const num = document.createElement('span');
+      num.className = 'tnum';
+      num.textContent = String(i + 1);
+      const chk = document.createElement('span');
+      chk.className = 'tchk';
+      chk.setAttribute('aria-hidden', 'true');
+      b.append(box, chk, num);
+      b.addEventListener('click', (e) => toggleThumb(i, e.shiftKey));
+      frag.appendChild(b);
+    }
+    el.pmGrid.appendChild(frag);
+    [...el.pmGrid.children].forEach((t) => picker.obs.observe(t));
+    syncThumbs();
+    el.pmDone.disabled = false;
+  }
+
+  async function drawThumb(tile) {
+    const doc = picker.doc;
+    if (!doc || !tile.isConnected) return;
+    const page = await doc.getPage(+tile.dataset.i + 1);
+    const box = tile.querySelector('.tbox');
+    const base = page.getViewport({ scale: 1 });
+    const scale = (box.clientWidth * Math.min(2, window.devicePixelRatio || 1)) / base.width;
+    const vp = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
+    page.cleanup();
+    if (doc === picker.doc) box.replaceChildren(canvas);
+  }
+
+  function toggleThumb(i, shift) {
+    const on = !picker.sel.has(i);
+    if (shift && picker.last !== null) {
+      const [a, b] = picker.last < i ? [picker.last, i] : [i, picker.last];
+      for (let k = a; k <= b; k++) on ? picker.sel.add(k) : picker.sel.delete(k);
+    } else {
+      on ? picker.sel.add(i) : picker.sel.delete(i);
+    }
+    picker.last = i;
+    syncThumbs();
+  }
+
+  function syncThumbs() {
+    for (const t of el.pmGrid.children) t.setAttribute('aria-pressed', String(picker.sel.has(+t.dataset.i)));
+    const n = picker.sel.size;
+    el.pmCount.textContent = n === picker.total
+      ? `Todas las páginas (${n})`
+      : `${n} de ${picker.total} páginas seleccionadas`;
+    el.pmDone.disabled = n === 0;
+    el.pmDone.title = n === 0 ? 'Elige al menos una página' : '';
+  }
+
+  function setAll(on) {
+    if (!picker.sel) return;
+    picker.sel = on ? new Set(Array.from({ length: picker.total }, (_, i) => i)) : new Set();
+    syncThumbs();
+  }
+
+  function closePicker(save) {
+    const item = picker.item;
+    if (save && item && picker.sel && picker.sel.size) {
+      item.selected = picker.sel.size === picker.total ? null : [...picker.sel].sort((a, b) => a - b);
+    }
+    if (picker.obs) picker.obs.disconnect();
+    if (picker.task) picker.task.destroy();
+    Object.assign(picker, { item: null, task: null, doc: null, sel: null, obs: null, queue: Promise.resolve(), total: 0 });
+    el.pm.hidden = true;
+    el.pmGrid.replaceChildren();
+    document.body.classList.remove('noscroll');
+    if (item && item.refresh) item.refresh();
     updateRunButton();
   }
 
@@ -374,9 +487,10 @@
           ? `"${f.name}" está protegido con contraseña.`
           : `No se pudo leer "${f.name}". Puede estar dañado.`);
       }
-      const sel = parseRange(items[i].range, src.getPageCount());
-      if (sel.error) throw new Error(`"${f.name}": ${sel.error}.`);
-      const pages = await out.copyPages(src, sel.pages);
+      const total = src.getPageCount();
+      const chosen = (items[i].selected || src.getPageIndices()).filter((p) => p < total);
+      if (!chosen.length) throw new Error(`"${f.name}": no elegiste ninguna página.`);
+      const pages = await out.copyPages(src, chosen);
       pages.forEach((p) => out.addPage(p));
     }
 
@@ -514,7 +628,7 @@
     return sheets;
   }
 
-  async function docxToPdf(file, onSheet) {
+  async function docxToPdfSimple(file, onSheet) {
     const arrayBuffer = await file.arrayBuffer();
     const result = await window.mammoth.convertToHtml(
       { arrayBuffer },
@@ -570,22 +684,219 @@
     return new Blob([await out.save()], { type: 'application/pdf' });
   }
 
+  /* ----- Conversión fiel: docx-preview dibuja el Word con su formato real ----- */
+  const DOCX_PREVIEW_URL = 'https://cdn.jsdelivr.net/npm/docx-preview@0.3/dist/docx-preview.min.js';
+  const HTML2CANVAS_URL = 'https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js';
+  const PX_TO_PT = 0.75;
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('No se pudo cargar ' + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  let previewPromise = null;
+  function loadDocxPreview() {
+    if (!previewPromise) {
+      previewPromise = (async () => {
+        if (!window.html2canvas) await loadScript(HTML2CANVAS_URL);
+        // docx-preview usa el mismo nombre global ("docx") que la librería de PDF a Word:
+        // se guarda la otra y se restaura después de cargar.
+        const other = window.docx;
+        try {
+          await loadScript(DOCX_PREVIEW_URL);
+          const lib = window.docx;
+          if (!lib || typeof lib.renderAsync !== 'function') throw new Error('docx-preview no disponible');
+          return lib;
+        } finally {
+          window.docx = other;
+        }
+      })();
+      previewPromise.catch(() => { previewPromise = null; });
+    }
+    return previewPromise;
+  }
+
+  function waitImages(root) {
+    return Promise.all([...root.querySelectorAll('img')].map((img) =>
+      img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
+  }
+
+  const canvasToJpeg = (canvas, quality) => new Promise((resolve, reject) =>
+    canvas.toBlob((b) => b ? b.arrayBuffer().then(resolve, reject) : reject(new Error('canvas vacío')), 'image/jpeg', quality));
+
+  // Agrega un enlace (interno o web) a una página del PDF
+  function addLinkAnnot(pdf, page, rect, target) {
+    const { PDFString } = window.PDFLib;
+    const fields = { Type: 'Annot', Subtype: 'Link', Rect: rect, Border: [0, 0, 0] };
+    if (target.url) fields.A = { Type: 'Action', S: 'URI', URI: PDFString.of(target.url) };
+    else fields.Dest = [target.pageRef, 'XYZ', null, target.top, null];
+    page.node.addAnnot(pdf.context.register(pdf.context.obj(fields)));
+  }
+
+  async function docxToPdfExact(file, scale, onStep) {
+    const lib = await loadDocxPreview();
+    const { PDFDocument } = window.PDFLib;
+
+    const host = document.createElement('div');
+    host.className = 'docx-host';
+    const styleBox = document.createElement('div');
+    const body = document.createElement('div');
+    host.append(styleBox, body);
+    el.renderArea.appendChild(host);
+
+    try {
+      onStep('Leyendo el formato del documento…', 0);
+      await lib.renderAsync(await file.arrayBuffer(), body, styleBox, {
+        className: 'docx', inWrapper: true, ignoreWidth: false, ignoreHeight: false, ignoreFonts: false,
+        breakPages: true, ignoreLastRenderedPageBreak: false, experimental: true, trimXmlDeclaration: true,
+        useBase64URL: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true,
+        renderChanges: false, renderComments: false
+      });
+      await waitImages(body);
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
+
+      const wrapper = body.querySelector('.docx-wrapper') || body;
+      const sections = [...wrapper.children].filter((n) => n.tagName === 'SECTION');
+      if (!sections.length) throw new Error('El documento no generó páginas');
+
+      // 1) Medir cada página, sus enlaces y los marcadores (destinos del índice)
+      const info = sections.map((sec, i) => {
+        const r = sec.getBoundingClientRect();
+        const pageH = parseFloat(sec.style.minHeight) || parseFloat(sec.style.height) || r.width * 297 / 210;
+        const links = [];
+        sec.querySelectorAll('a[href]').forEach((a) => {
+          const href = a.getAttribute('href') || '';
+          for (const cr of a.getClientRects()) {
+            if (cr.width < 1 || cr.height < 1) continue;
+            links.push({ href, x: cr.left - r.left, y: cr.top - r.top, w: cr.width, h: cr.height });
+          }
+        });
+        return { sec, w: r.width, h: Math.max(r.height, sec.scrollHeight), pageH, links, index: i };
+      });
+      const marks = new Map();
+      info.forEach((p) => {
+        const top = p.sec.getBoundingClientRect().top;
+        p.sec.querySelectorAll('[id], a[name]').forEach((n) => {
+          const key = n.id || n.getAttribute('name');
+          if (key && !marks.has(key)) marks.set(key, { sec: p.index, y: n.getBoundingClientRect().top - top });
+        });
+      });
+
+      // 2) Dibujar las páginas de una en una (así el navegador nunca pasa su límite)
+      sections.forEach((s) => s.remove());
+      const out = await PDFDocument.create();
+      const firstPdfPage = [];   // índice de la primera página del PDF por sección
+      const pdfPages = [];       // { page, sec, offsetY }
+
+      for (const p of info) {
+        onStep(`Página ${p.index + 1} de ${info.length}`, (p.index + 1) / info.length);
+        wrapper.appendChild(p.sec);
+        let canvas;
+        try {
+          canvas = await window.html2canvas(p.sec, {
+            scale, backgroundColor: '#ffffff', useCORS: true, logging: false,
+            windowWidth: Math.max(document.documentElement.clientWidth, Math.ceil(p.w) + 40),
+            onclone: (doc) => {
+              const area = doc.getElementById('render-area');
+              if (area) { area.style.left = '0px'; area.style.top = '0px'; }
+            }
+          });
+        } finally {
+          p.sec.remove();
+        }
+
+        // Si el contenido es más alto que la hoja, se reparte en varias hojas
+        const slices = Math.max(1, Math.ceil((p.h - 2) / p.pageH));
+        const sliceH = Math.round(p.pageH * scale);
+        firstPdfPage[p.index] = out.getPageCount();
+        for (let k = 0; k < slices; k++) {
+          let src = canvas;
+          if (slices > 1) {
+            src = document.createElement('canvas');
+            src.width = canvas.width;
+            src.height = sliceH;
+            const ctx = src.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, src.width, src.height);
+            ctx.drawImage(canvas, 0, -k * sliceH);
+          }
+          const jpg = await out.embedJpg(await canvasToJpeg(src, 0.88));
+          const page = out.addPage([p.w * PX_TO_PT, p.pageH * PX_TO_PT]);
+          page.drawImage(jpg, { x: 0, y: 0, width: p.w * PX_TO_PT, height: p.pageH * PX_TO_PT });
+          pdfPages.push({ page, sec: p.index, offsetY: k * p.pageH, pageH: p.pageH });
+          if (src !== canvas) src.width = src.height = 0;
+        }
+        canvas.width = canvas.height = 0;
+        await nextFrame();
+      }
+
+      // 3) Enlaces: los del índice saltan a su página dentro del PDF; los web abren el navegador
+      const pdfPageFor = (sec, y) => {
+        const p = info[sec];
+        const k = Math.min(Math.floor(y / p.pageH), Math.max(0, Math.ceil((p.h - 2) / p.pageH) - 1));
+        return { idx: firstPdfPage[sec] + k, y: y - k * p.pageH, pageH: p.pageH };
+      };
+      for (const p of info) {
+        for (const l of p.links) {
+          let target = null;
+          if (l.href.startsWith('#')) {
+            let key = l.href.slice(1);
+            try { key = decodeURIComponent(key); } catch (_) {}
+            const m = marks.get(key);
+            if (!m) continue;
+            const d = pdfPageFor(m.sec, m.y);
+            const destPage = pdfPages[d.idx].page;
+            target = { pageRef: destPage.ref, top: (d.pageH - Math.max(0, d.y - 6)) * PX_TO_PT };
+          } else if (/^(https?:|mailto:)/i.test(l.href)) {
+            target = { url: l.href };
+          } else continue;
+          const at = pdfPageFor(p.index, l.y);
+          const page = pdfPages[at.idx].page;
+          const x1 = l.x * PX_TO_PT, x2 = (l.x + l.w) * PX_TO_PT;
+          const y2 = (at.pageH - at.y) * PX_TO_PT, y1 = (at.pageH - at.y - l.h) * PX_TO_PT;
+          addLinkAnnot(out, page, [x1, y1, x2, y2], target);
+        }
+      }
+
+      onStep('Guardando el PDF…', 1);
+      return new Blob([await out.save()], { type: 'application/pdf' });
+    } finally {
+      host.remove();
+    }
+  }
+
   async function wordToPdfAll(items) {
+    const scale = document.querySelector('input[name="wq"]:checked')?.value === 'normal' ? 1.5 : 2;
     const out = [];
+    let usedSimple = false;
     for (let i = 0; i < items.length; i++) {
       const f = items[i].file;
-      setProgress(i / items.length, `Archivo ${i + 1} de ${items.length}: ${f.name} (preparando…)`);
+      const label = `Archivo ${i + 1} de ${items.length}: ${f.name}`;
+      setProgress(i / items.length, `${label} (preparando…)`);
       await nextFrame();
       try {
-        const blob = await docxToPdf(f, (s, total) => {
-          setProgress((i + s / total) / items.length,
-            `Archivo ${i + 1} de ${items.length}: ${f.name} (página ${s} de ${total})`);
-        });
+        let blob;
+        try {
+          blob = await docxToPdfExact(f, scale, (text, frac) =>
+            setProgress((i + frac) / items.length, `${label} · ${text}`));
+        } catch (e) {
+          // Respaldo: conversión simple (solo texto y estructura)
+          if (!(window.mammoth && window.html2pdf)) throw e;
+          usedSimple = true;
+          blob = await docxToPdfSimple(f, (s, total) =>
+            setProgress((i + s / total) / items.length, `${label} (modo simple, página ${s} de ${total})`));
+        }
         out.push({ name: cleanName(baseName(f.name)) + '.pdf', blob });
       } catch (e) {
         out.push({ name: f.name, error: 'No se pudo convertir (¿archivo dañado o no es .docx?).' });
       }
     }
+    if (usedSimple) toast('No se pudo cargar el modo fiel; se usó la conversión simple.', true);
     return out;
   }
 
@@ -834,7 +1145,7 @@
   /* ===================== Ejecutar ===================== */
   function librariesReady(tool) {
     if (tool === 'merge') return !!window.PDFLib;
-    if (tool === 'word2pdf') return !!(window.mammoth && window.html2pdf && window.PDFLib);
+    if (tool === 'word2pdf') return !!(window.PDFLib && window.JSZip);
     if (tool === 'pdf2ppt') return !!window.PptxGenJS;
     return !!window.docx;
   }
@@ -967,6 +1278,15 @@
   el.clear.addEventListener('click', () => { state.files[state.tool] = []; el.progress.hidden = true; render(); });
   el.run.addEventListener('click', run);
   el.zip.addEventListener('click', downloadZip);
+
+  el.pmDone.addEventListener('click', () => closePicker(true));
+  el.pmClose.addEventListener('click', () => closePicker(false));
+  el.pmAll.addEventListener('click', () => setAll(true));
+  el.pmNone.addEventListener('click', () => setAll(false));
+  el.pm.addEventListener('click', (e) => { if (e.target === el.pm) closePicker(false); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !el.pm.hidden) closePicker(false);
+  });
 
   selectTool('merge');
 }
